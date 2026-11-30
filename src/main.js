@@ -5,6 +5,7 @@ import {
   validateReceipt, reassemble
 } from "./protocol.js";
 import { assertTestNetwork, fundAndVerifyTestWallet, readValidatedDrops } from "./test-wallet.js";
+import { MAINNET_ENABLED, parseWalletBackup } from "./wallet-import.js";
 import { createDiagnosticStore, mountLadybug, installGlobalDiagnostics, scrubText } from "./diagnostics.js";
 import { readFileWithProgress } from "./file-reader.js";
 import { uploadPlan, estimateFeeDrops, assertFeeBudget, runAutoUpload, SERVICE_FEE_DROPS } from "./autopilot.js";
@@ -16,7 +17,8 @@ import { waitForForeground, waitForPageWake } from "./upload-lifecycle.js";
 const $ = id => document.getElementById(id);
 const SERVERS = Object.freeze({
   testnet: "wss://s.altnet.rippletest.net:51233/",
-  devnet: "wss://s.devnet.rippletest.net:51233/"
+  devnet: "wss://s.devnet.rippletest.net:51233/",
+  mainnet: "wss://xrplcluster.com/"
 });
 const CHECKPOINT_KEY = "xrpman-memo-vault-test-archive-v1";
 // Independent read-only peers: NEVER use these to sign/submit transactions.
@@ -66,9 +68,15 @@ function showSelectedMediaPreview(file){
 }
 
 function currentNetwork() { return $("network").value; }
+function assertSupportedNetwork(network){
+  if(network==="mainnet"){if(!MAINNET_ENABLED)throw new Error("Mainnet disabled pending release audit");return;}
+  assertTestNetwork(network);
+}
+const isMainnet=()=>currentNetwork()==="mainnet";
+if(MAINNET_ENABLED){const opt=document.createElement("option");opt.value="mainnet";opt.textContent="XRPL Mainnet (real XRP)";$("network").append(opt);}
 function syncControls() {
   const hasReceipt = !!receipt;
-  const canWrite = !!client?.isConnected() && !!wallet && walletFunded && !!rawBytes &&
+  const canWrite = !isMainnet() && !!client?.isConnected() && !!wallet && walletFunded && !!rawBytes &&
     hasReceipt && receipt.wallet===wallet.address && receipt.manifest.network===currentNetwork() &&
     $("consent").checked && !receipt.pending && !busy;
   $("submit").disabled = !canWrite || receipt.confirmed.length>=receipt.manifest.totalChunks;
@@ -77,14 +85,14 @@ function syncControls() {
   $("export").disabled = !receipt;
   $("prepare").disabled = busy;
   $("sourceFile").disabled = busy;
-  $("connect").disabled = busy;
+  $("connect").disabled = busy || isMainnet();
   $("connect").textContent = busy ? "Connecting & funding…" : walletFunded ? "Test Wallet Connected" : wallet ? "Retry Test Wallet" : "Connect Test Wallet";
-  $("backupWallet").disabled = !wallet || busy;
+  $("backupWallet").disabled = !wallet || busy || isMainnet();
   $("network").disabled = busy;
   $("importWallet").disabled = busy;
   $("forgetWallet").disabled = busy;
   $("readLedger").disabled = busy;
-  $("autoMint").disabled = busy || !wallet || !walletFunded || !rawBytes || !receipt ||
+  $("autoMint").disabled = (isMainnet() && !MAINNET_ENABLED) || busy || !wallet || !walletFunded || !rawBytes || !receipt ||
     receipt.wallet!==wallet.address || receipt.manifest.network!==currentNetwork() ||
     !!receipt.pending || !!receipt.nftHash;
   $("refreshGallery").disabled = busy;
@@ -136,8 +144,8 @@ function exportJson(obj, name){
   const a=document.createElement("a");a.href=url;a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(url),30000);
 }
 function assertConnected(){
-  if (!client?.isConnected()) throw new Error("Connect the selected non-mainnet XRPL network first");
-  if (currentNetwork()!=="testnet" && currentNetwork()!=="devnet") throw new Error("Unsupported network: mainnet disabled");
+  if (!client?.isConnected()) throw new Error("Connect the selected XRPL network first");
+  assertSupportedNetwork(currentNetwork());
 }
 function assertSigner(){
   assertConnected();
@@ -149,7 +157,7 @@ function assertSigner(){
 }
 async function connectNetwork() {
   const selected = currentNetwork();
-  assertTestNetwork(selected); // rejects mainnet, even if UI is manipulated
+  assertSupportedNetwork(selected); // rejects mainnet when release gate is closed
   if (client?.isConnected()) return;
   if (client) { try { await client.disconnect(); } catch {} }
   client = new xrpl.Client(SERVERS[selected], {connectionTimeout:10000, timeout:15000});
@@ -157,6 +165,7 @@ async function connectNetwork() {
     await client.connect();
     const response = await client.request({command:"server_info"});
     const infoObj=response?.result?.info || {};
+    if(selected==="mainnet" && infoObj.network_id!==undefined && Number(infoObj.network_id)!==0)throw new Error("Mainnet server network mismatch");
     $("networkLabel").textContent=selected.toUpperCase();
     $("netStatus").textContent="Connected to "+selected.toUpperCase()+" node";
     txLog("Network connected: "+selected+" · "+(infoObj.build_version||"version unknown"));
@@ -187,7 +196,7 @@ async function refreshBalance() {
   try {
     const drops=await readValidatedDrops(client,wallet.address);
     walletFunded=drops>0n;
-    $("balance").textContent=(Number(drops)/1000000).toFixed(6)+" TEST XRP";
+    $("balance").textContent=(Number(drops)/1000000).toFixed(6)+(isMainnet()?" XRP":" TEST XRP");
     syncControls();
     return drops;
   } catch (error) {
@@ -267,32 +276,21 @@ async function importWallet(){
   if(file.size>4096)throw new Error("Wallet JSON over 4 KB is not accepted");
   setBusy(true);
   try{
-    const data=JSON.parse(await file.text());
-    const seed=data?.seed ?? data?.familySeed ?? data?.wallet?.seed;
-    if(typeof seed!=="string" || !/^s[1-9A-HJ-NP-Za-km-z]{15,60}$/.test(seed))
-      throw new Error("Wallet JSON must contain an XRPL family seed (s...).");
-    assertTestNetwork(currentNetwork());
-    // Never encourage importing a production wallet seed into this unaudited
-    // preview: accept only explicitly tagged XRPMan disposable test backups.
-    if(data?.format!=="XRPMan-Disposable-Test-Wallet" || data.version!==1 ||
-       data.network!==currentNetwork())
-      throw new Error("This preview only restores XRPMan disposable Testnet/Devnet wallet backups. Do not import a Mainnet wallet.");
-    const restored=xrpl.Wallet.fromSeed(seed);
-    if(data?.address && data.address!==restored.address)
-      throw new Error("Wallet backup address does not match seed");
+    assertSupportedNetwork(currentNetwork());
+    const restored=parseWalletBackup(await file.text(),currentNetwork());
     wallet=restored;walletFunded=false;
     $("walletAddr").textContent=wallet.address;
     $("seedFile").value="";
-    $("walletState").textContent="Local wallet imported. Checking its existing Testnet XRP balance…";
-    txLog("Test wallet restored locally: "+wallet.address+" (secret not logged)");
+    $("walletState").textContent="Local wallet imported. Checking its existing XRP balance on the selected network…";
+    txLog("Wallet restored locally: "+wallet.address+" (secret not logged)");
     try{
       // Local wallet load is one action: connect Testnet and read existing funds.
       // No faucet request, signing, or server-side custody occurs.
       if(!client?.isConnected())await connectNetwork();
       await refreshBalance();
       $("walletState").textContent=walletFunded
-        ? "Self-custody Testnet wallet connected and funded. Ready."
-        : "Local wallet connected, but no funded Testnet balance. Mainnet balances are separate.";
+        ? "Self-custody wallet connected and funded on "+currentNetwork().toUpperCase()+". Ready."
+        : "Local wallet connected, but no funded balance on the selected network.";
       trace("wallet.local.connected",{network:currentNetwork(),funded:walletFunded});
     }catch(error){
       $("walletState").textContent="Local wallet loaded; network/balance check unavailable. Tap Connect Test Wallet to retry.";
@@ -519,6 +517,8 @@ async function settlePending(){
 }
 async function signAndCommit(tx,kind,indices){
   // Caller has already passed the explicit-gate and pending checks.
+  assertSupportedNetwork(currentNetwork());
+  if(isMainnet() && (!activeAuthorization || !autoUploadRunning))throw new Error("Mainnet requires bounded Pay & Mint approval");
   trace("tx.prepare.start",{kind,chunkCount:indices.length,network:currentNetwork()});
   let prepared;
   if(kind==="batch"){
@@ -542,6 +542,15 @@ async function signAndCommit(tx,kind,indices){
   }
   if(!Number.isSafeInteger(prepared.LastLedgerSequence))
     throw new Error("No validated LastLedgerSequence; submission blocked");
+  if(isMainnet()){
+    // Check live reserve plus a conservative additional NFT page reserve before every signature.
+    const [account,server]=await Promise.all([client.request({command:"account_info",account:wallet.address,ledger_index:"validated"}),client.request({command:"server_info"})]);
+    const data=account.result?.account_data, ledger=server.result?.info?.validated_ledger;
+    if(account.result?.validated!==true || data?.Account!==wallet.address || !Number.isSafeInteger(data.OwnerCount) || data.OwnerCount<0 || !ledger)throw new Error("Validated Mainnet reserve data unavailable");
+    const reserve=BigInt(xrpl.xrpToDrops(String(ledger.reserve_base_xrp)))+BigInt(data.OwnerCount+1)*BigInt(xrpl.xrpToDrops(String(ledger.reserve_inc_xrp)));
+    if(BigInt(data.Balance)-reserve<BigInt(prepared.Fee))throw new Error("Insufficient spendable XRP after reserve");
+    if(document.visibilityState!=="visible" || !navigator.onLine || pauseUploadRequested || !activeAuthorization || activeAuthorization.archiveId!==receipt.manifest.archiveId || receipt.wallet!==wallet.address || prepared.Account!==wallet.address || receipt.manifest.network!==currentNetwork() || receipt.pending)throw new Error("Mainnet signing authorization changed");
+  }
   xrpl.validate(prepared);
   const signed=wallet.sign(prepared);
   if(!/^[A-F0-9]{64}$/i.test(signed.hash))throw new Error("Signing failed to produce transaction hash");
@@ -576,6 +585,7 @@ async function signAndCommit(tx,kind,indices){
 }
 async function submitGroups(){
   if(busy)return;
+  if(isMainnet())throw new Error("Mainnet requires Pay & Mint");
   assertSigner();
   if(!rawBytes)throw new Error("Reselect the original file after browser reload");
   const mode=$("mode").value, maxOuter=Math.min(4,Math.max(1,Number($("perRun").value)||1));
@@ -614,6 +624,7 @@ async function resolvePendingAction(){
 }
 async function mintNFT(){
   if(busy)return;
+  if(isMainnet())throw new Error("Mainnet requires Pay & Mint");
   assertSigner();
   if(receipt.confirmed.length!==receipt.manifest.totalChunks)throw new Error("Archive incomplete");
   if(receipt.nftHash)throw new Error("NFT already minted in this receipt");
@@ -684,7 +695,7 @@ async function readLedger(){
   finally{setBusy(false)}
 }
 
-const formatDrops = drops => (Number(drops)/1000000).toFixed(6)+" TEST XRP";
+const formatDrops = drops => (Number(drops)/1000000).toFixed(6)+(isMainnet()?" XRP":" TEST XRP");
 async function updateQuote() {
   if(!receipt) {
     $("quotePrice").textContent="Upload a file to calculate the price.";
@@ -701,6 +712,7 @@ async function updateQuote() {
       if(Number.isSafeInteger(drops)&&drops>=10&&drops<=100000){networkBase=drops;approx=false;}
     }catch(error){trace("fee.quote.unavailable",{message:safeText(error)},"warn")}
   }
+  if(isMainnet() && approx){estimatedFeeDrops=null;throw new Error("Live fee quote unavailable; Mainnet signing blocked");}
   estimatedFeeDrops=estimateFeeDrops(plan,networkBase);
   $("quotePrice").textContent=plan.outerTransactions+" automatic submission"+(plan.outerTransactions===1?"":"s")+
     " + 1 NFT · estimated network fee "+formatDrops(estimatedFeeDrops);
@@ -811,6 +823,10 @@ async function waitForSafeForeground(){
 }
 async function startAutoMint(){
   if(busy || autoUploadRunning) return;
+  setBusy(true);
+  try{await startAutoMintLocked()}finally{if(!autoUploadRunning)setBusy(false)}
+}
+async function startAutoMintLocked(){
   assertConnected();
   if(!wallet||!walletFunded||!receipt||!rawBytes)throw new Error("Connect a funded Test Wallet and select a file first");
   if(receipt.wallet!==wallet.address || receipt.manifest.network!==currentNetwork())
@@ -820,17 +836,18 @@ async function startAutoMint(){
   await updateQuote();
   const plan=uploadPlan(receipt.manifest.totalChunks,receipt.confirmed.length);
   if(plan.outerTransactions>1500)throw new Error("Upload exceeds the bounded automatic transaction limit");
+  if(isMainnet() && estimatedFeeDrops===null)throw new Error("Mainnet fee estimate required");
   const estimate=estimatedFeeDrops||estimateFeeDrops(plan,10);
   const proposed=estimate*5n>100000n?estimate*5n:100000n;
   const maximum=proposed>1000000n?1000000n:proposed;
-  if(estimate>maximum)throw new Error("Network fees exceed the 1 Test XRP session cap. Upload blocked.");
+  if(estimate>maximum)throw new Error("Network fees exceed the 1 XRP session cap. Upload blocked.");
   const approval="Pay & Mint on XRPL "+currentNetwork().toUpperCase()+"?\n\n"+
     "File: "+receipt.manifest.filename+"\n"+
     "Remaining batches / outer submissions: "+plan.outerTransactions+"\n"+
     "Estimated network fee including NFT: "+formatDrops(estimate)+"\n"+
     "Maximum fee authorized for this run: "+formatDrops(maximum)+"\n"+
-    "Platform charge: 0 Test XRP (the future 2 XRP fee is NOT enabled)\n\n"+
-    "Your file is permanently public on this test ledger. The app runs sequentially while this tab stays open. "+
+    "Platform charge: 0 XRP (the future 2 XRP fee is NOT enabled)\n\n"+
+    "Your file is permanently public on this ledger. The app runs sequentially while this tab stays open. "+
     "It waits safely when the tab is hidden/offline and automatically resumes when you return while this page remains open. "+
     "It stops on any unresolved signed transaction.\n\n"+
     "Approve this complete upload and NFT mint?";
@@ -839,7 +856,7 @@ async function startAutoMint(){
     $("autoStatus").textContent="Nothing submitted. Your file remains prepared.";
     return;
   }
-  await openReadPeer(); // optional independent Honeycluster read lane; never a submission path
+  if(!isMainnet())await openReadPeer(); // optional independent Honeycluster read lane; never a submission path
   activeAuthorization={maxDrops:maximum,committedDrops:0n,archiveId:receipt.manifest.archiveId};
   pauseUploadRequested=false;
   autoUploadRunning=true;

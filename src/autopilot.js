@@ -19,7 +19,8 @@ export function estimateFeeDrops(plan,baseFeeDrops) {
   const base=Number(baseFeeDrops);
   if(!Number.isSafeInteger(base)||base<10||base>100000)throw new Error("Invalid base network fee");
   if(!Number.isSafeInteger(plan.outerTransactions)||plan.outerTransactions<0) throw new Error("Invalid transaction plan");
-  const all=plan.batches*base*3+(plan.final?base*3:0)+base;
+  // Single-account Batch costs two base fees plus one per inner AccountSet; a singleton is not a Batch.
+  const all=plan.batches*base*10+(plan.final===1?base:plan.final>1?base*(plan.final+2):0)+base;
   if(!Number.isSafeInteger(all))throw new Error("Network fee estimate overflow");
   return BigInt(all);
 }

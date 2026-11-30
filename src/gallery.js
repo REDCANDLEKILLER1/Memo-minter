@@ -4,7 +4,7 @@ const DB_NAME="xrpman-memo-gallery-v1";
 const STORE="receipts";
 const PREFIX="xrpman::";
 export function galleryKey(network,archiveId) {
-  if(!["testnet","devnet"].includes(network)||!/^[A-F0-9]{64}$/i.test(archiveId))throw new Error("Invalid gallery identity");
+  if(!["testnet","devnet","mainnet"].includes(network)||!/^[A-F0-9]{64}$/i.test(archiveId))throw new Error("Invalid gallery identity");
   return PREFIX+network+"::"+archiveId.toUpperCase();
 }
 export function summarizeReceipt(receipt) {

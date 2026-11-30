@@ -23,7 +23,7 @@ export async function digestHex(bytes) {
 }
 export function manifestFor(file, sha256, network) {
   if (!/^[A-F0-9]{64}$/.test(sha256)) throw new Error("Invalid SHA-256");
-  if (!["testnet","devnet"].includes(network)) throw new Error("Invalid network");
+  if (!["testnet","devnet","mainnet"].includes(network)) throw new Error("Invalid network");
   if (!file.size || file.size > MAX_FILE_BYTES) throw new Error("File must be between 1 byte and 5 MiB");
   const filename = (file.name || "file.bin").split(/[/\\]/).pop().slice(0,96);
   const mime = (file.type || "application/octet-stream").slice(0,90);
@@ -58,7 +58,7 @@ export function decodeChunk(hex, sha256, expectedIndex, expectedTotal) {
 export function validateReceipt(receipt) {
   const m=receipt?.manifest;
   if(!m || m.protocol!=="XRPMan-MemoVault" || m.version!==1 ||
-     !["testnet","devnet"].includes(m.network) ||
+     !["testnet","devnet","mainnet"].includes(m.network) ||
      !/^[A-F0-9]{64}$/.test(m.sha256) || m.archiveId!==m.sha256 ||
      !Number.isSafeInteger(m.size) || m.size<1 || m.size>MAX_FILE_BYTES ||
      m.chunkBytes!==CHUNK_BYTES || m.totalChunks!==Math.ceil(m.size/CHUNK_BYTES))

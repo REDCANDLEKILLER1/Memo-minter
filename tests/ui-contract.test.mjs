@@ -18,10 +18,12 @@ test("automated pipeline is still Testnet/Devnet only and does not charge a 2 XR
   assert.match(main,/assertFeeBudget/);
   assert.match(main,/lookupValidatedTx/);
   assert.match(main,/extractVaultArchiveId/);
-  assert.ok(!main.includes("wss://xrplcluster.com"),"Do not silently add Mainnet");
+  const importer=readFileSync("src/wallet-import.js","utf8");
+  assert.match(importer,/MAINNET_ENABLED = false/);
+  assert.match(main,/assertSupportedNetwork\(currentNetwork\(\)\)/);
   assert.ok(!main.includes("Destination:"),"No platform payment destination is permitted in this phase");
   assert.match(main,/SERVICE_FEE_DROPS/);
-  assert.match(main,/XRPMan-Disposable-Test-Wallet/,"local signer only accepts tagged disposable test backups");
-  assert.match(main,/data\.network!==currentNetwork\(\)/,"wallet backup must match selected non-mainnet network");
+  assert.match(importer,/XRPMan-Disposable-Test-Wallet/);
+  assert.match(importer,/data\.network!==network/);
   assert.match(main,/No mainnet|mainnet disabled|mainnet/i,"Mainnet lock should remain present");
 });

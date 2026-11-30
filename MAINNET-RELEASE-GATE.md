@@ -1,0 +1,9 @@
+# Mainnet release candidate — not yet approved for real wallet secrets
+
+Base: 3dfeb46cca7899a876679f8c6d2e61d7bf0b6388. User requests Mainnet media mint with existing XRPMan Wallet JSON `{seed,address}`. This branch stages the importer, Mainnet endpoint, network-tagged receipts, bounded signing and reserve checks, plus corrected Batch fee estimate. No real wallet data is used in fixtures.
+
+MAINNET_ENABLED remains false. Do not import a production seed into preview. No platform fee.
+
+Before enabling: independently audit all signing paths, SDK/dependency versions and security advisories, server identity, reserve and fee calculations, transaction and inner-hash reconciliation, approval concurrency, foreground pause, receipt persistence and NFT readback. Verify CI and end-to-end test with disposable keys on Testnet. Review remaining UI wording and verify Android browser. Check issue #2 and actual live Batch fee observations. Only after acceptance, deliberate release and a separately approved small Mainnet canary. Production main unchanged.
+
+Reference: https://xrpl.org/docs/concepts/transactions/transaction-cost (two base fees plus inner fees for single-account Batch). The fee estimate is not a guarantee under changing load.
