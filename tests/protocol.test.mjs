@@ -53,7 +53,7 @@ test("receipt validation blocks duplicates and malformed manifests",async()=>{
   assert.equal(validateReceipt(mk([one])).sha256,hash);
   assert.throws(()=>validateReceipt(mk([one,one])),/Invalid/);
   assert.throws(()=>validateReceipt(mk([{index:2,hash:one.hash}])),/Invalid/);
-  assert.throws(()=>validateReceipt({manifest:{...manifest,network:"mainnet"},confirmed:[]}),/invalid/);
+  assert.throws(()=>validateReceipt({manifest:{...manifest,network:"unknown"},confirmed:[]}),/invalid/);
 });
 test("file caps and missing hash",()=>{
   assert.throws(()=>manifestFor({name:"x",size:MAX_FILE_BYTES+1},"A".repeat(64),"testnet"),/between/);

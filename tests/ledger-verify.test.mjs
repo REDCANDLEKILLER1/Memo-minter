@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {lookupValidatedTx} from "../src/ledger-verify.js";
 const hash="A".repeat(64);
-const good={result:{validated:true,ledger_index:123,
+const good={result:{hash,validated:true,ledger_index:123,
   tx_json:{TransactionType:"AccountSet",Account:"rSigner"},
   meta:{TransactionResult:"tesSUCCESS"}}};
 test("one read returns verified ledger transaction",async()=>{
@@ -39,4 +39,12 @@ test("wrong transaction type is a terminal verification error",async()=>{
   let calls=0;
   await assert.rejects(lookupValidatedTx({request:async()=>{calls++;return good}},hash,"Payment"),/Unexpected transaction type/);
   assert.equal(calls,1);
+});
+
+test("wrong or missing response hash never verifies",async()=>{
+ for(const returned of ["B".repeat(64),undefined]){
+  let reads=0;
+  await assert.rejects(lookupValidatedTx({request:async()=>{reads++;return {result:{...good.result,hash:returned}}}},hash,"AccountSet"),/hash mismatch/);
+  assert.equal(reads,1);
+ }
 });

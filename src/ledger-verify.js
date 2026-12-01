@@ -19,6 +19,8 @@ export async function lookupValidatedTx(client,hash,expectedType=null,{
       const response=await client.request({command:"tx",transaction:hash});
       const {result,tx,code}=ledgerTxParts(response);
       if(result.validated!==true)throw new Error("Transaction not validated yet");
+      const returnedHash=result.hash ?? tx.hash;
+      if(typeof returnedHash!=="string" || returnedHash.toUpperCase()!==hash.toUpperCase())throw Object.assign(new Error("Validated response hash mismatch or missing hash"),{permanent:true});
       if(expectedType && tx.TransactionType!==expectedType){
         throw Object.assign(new Error("Unexpected transaction type for "+hash),{permanent:true});
       }

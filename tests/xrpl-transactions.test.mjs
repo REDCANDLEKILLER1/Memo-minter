@@ -15,7 +15,7 @@ test("native XRPL single-account Batch signs locally and exposes verifiable inne
   }));
   const outer={
     TransactionType:"Batch",Account:w.address,Flags:65536,
-    Sequence:1000,LastLedgerSequence:1030,Fee:"30",RawTransactions:inner.map(RawTransaction=>({RawTransaction}))
+    Sequence:1000,LastLedgerSequence:1030,Fee:"40",RawTransactions:inner.map(RawTransaction=>({RawTransaction}))
   };
   xrpl.validate(outer);
   const signed=w.sign(outer);

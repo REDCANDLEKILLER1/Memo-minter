@@ -12,7 +12,7 @@ test("4 MB image is planned as 5556 chunks, 695 outer submissions, 1 NFT",()=>{
   assert.equal(plan.batches,694);
   assert.equal(plan.final,4);
   assert.equal(plan.mintTransactions,1);
-  assert.equal(estimateFeeDrops(plan,10),20860n);
+  assert.equal(estimateFeeDrops(plan,10),69470n);
 });
 test("single approval queue runs all 695 outer writes and then one NFT mint",async()=>{
   const remaining=Array.from({length:5556},(_,i)=>i);
@@ -75,7 +75,8 @@ test("gallery identifies NFT anchor URI and fails closed on invalid URI",()=>{
   assert.equal(extractVaultArchiveId({URI:"invalid"}),null);
   assert.equal(extractVaultArchiveId({URI:Buffer.from("https://example.com").toString("hex")}),null);
   assert.equal(galleryKey("testnet",hash),"xrpman::testnet::"+hash);
-  assert.throws(()=>galleryKey("mainnet",hash),/Invalid gallery identity/);
+  assert.equal(galleryKey("mainnet",hash),"xrpman::mainnet::"+hash);
+  assert.throws(()=>galleryKey("unknown",hash),/Invalid gallery identity/);
 });
 test("gallery only labels archive minted after validated NFT hash in receipt",async()=>{
   const bytes=new TextEncoder().encode("hello world");
@@ -85,4 +86,9 @@ test("gallery only labels archive minted after validated NFT hash in receipt",as
   assert.equal(summarizeReceipt(first).minted,false);
   first.nftHash="A".repeat(64);
   assert.equal(summarizeReceipt(first).minted,true);
+});
+
+test("fee estimate counts every inner AccountSet plus outer Batch overhead and singleton correctly",()=>{
+  for(const [count,fee] of [[1,20n],[2,50n],[8,110n],[9,120n],[10,150n],[16,210n]]) assert.equal(estimateFeeDrops(uploadPlan(count),10),fee);
+  assert.equal(estimateFeeDrops(uploadPlan(8,8),10),10n);
 });
