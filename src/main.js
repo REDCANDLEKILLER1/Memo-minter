@@ -42,7 +42,7 @@ const txLog = text => {
 };
 const checked = () => { if (!$("consent").checked) throw new Error("Confirm the Testnet/Devnet ledger-write disclosure first"); };
 const safeText = err => scrubText(err instanceof Error ? err.message : String(err));
-let client = null, wallet = null, rawBytes = null, receipt = null;
+let client = null, clientNetwork = null, wallet = null, rawBytes = null, receipt = null;
 let readerReceipt = null, busy = false, previewUrl = null, walletFunded = false;
 let autoUploadRunning = false, pauseUploadRequested = false, activeAuthorization = null;
 let currentUploadPhase="idle",lastUploadActivity=Date.now(),refreshInProgress=false,lastBalanceRefresh=0;
@@ -73,7 +73,7 @@ function assertSupportedNetwork(network){
   assertTestNetwork(network);
 }
 const isMainnet=()=>currentNetwork()==="mainnet";
-if(MAINNET_ENABLED){const opt=document.createElement("option");opt.value="mainnet";opt.textContent="XRPL Mainnet (real XRP)";$("network").append(opt);}
+{const opt=document.createElement("option");opt.value="mainnet";opt.disabled=!MAINNET_ENABLED;opt.textContent=MAINNET_ENABLED?"XRPL Mainnet (real XRP)":"XRPL Mainnet — release audit pending";$("network").append(opt);}
 function syncControls() {
   const hasReceipt = !!receipt;
   const canWrite = !isMainnet() && !!client?.isConnected() && !!wallet && walletFunded && !!rawBytes &&
@@ -81,9 +81,11 @@ function syncControls() {
     $("consent").checked && !receipt.pending && !busy;
   $("submit").disabled = !canWrite || receipt.confirmed.length>=receipt.manifest.totalChunks;
   $("mint").disabled = !canWrite || receipt.confirmed.length!==receipt.manifest.totalChunks || !!receipt.nftHash;
-  $("resolve").disabled = !client?.isConnected() || !receipt?.pending || busy;
+  $("resolve").disabled = !client?.isConnected() || !receipt?.pending || receipt.manifest.network!==currentNetwork() || busy;
   $("export").disabled = !receipt;
   $("prepare").disabled = busy;
+  $("clearCheckpoint").disabled = busy || !!receipt?.pending;
+  $("seedFile").disabled = busy;
   $("sourceFile").disabled = busy;
   $("connect").disabled = busy || isMainnet();
   $("connect").textContent = busy ? "Connecting & funding…" : walletFunded ? "Test Wallet Connected" : wallet ? "Retry Test Wallet" : "Connect Test Wallet";
@@ -144,7 +146,7 @@ function exportJson(obj, name){
   const a=document.createElement("a");a.href=url;a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(url),30000);
 }
 function assertConnected(){
-  if (!client?.isConnected()) throw new Error("Connect the selected XRPL network first");
+  if (!client?.isConnected() || clientNetwork!==currentNetwork()) throw new Error("Connect the selected XRPL network first");
   assertSupportedNetwork(currentNetwork());
 }
 function assertSigner(){
@@ -158,20 +160,22 @@ function assertSigner(){
 async function connectNetwork() {
   const selected = currentNetwork();
   assertSupportedNetwork(selected); // rejects mainnet when release gate is closed
-  if (client?.isConnected()) return;
+  if (client?.isConnected() && clientNetwork===selected) return;
   if (client) { try { await client.disconnect(); } catch {} }
+  clientNetwork=null;
   client = new xrpl.Client(SERVERS[selected], {connectionTimeout:10000, timeout:15000});
   try {
     await client.connect();
     const response = await client.request({command:"server_info"});
     const infoObj=response?.result?.info || {};
-    if(selected==="mainnet" && infoObj.network_id!==undefined && Number(infoObj.network_id)!==0)throw new Error("Mainnet server network mismatch");
+    if(selected==="mainnet" && infoObj.network_id!==0 && infoObj.network_id!=="0")throw new Error("Mainnet server identity unavailable or wrong");
+    clientNetwork=selected;
     $("networkLabel").textContent=selected.toUpperCase();
     $("netStatus").textContent="Connected to "+selected.toUpperCase()+" node";
     txLog("Network connected: "+selected+" · "+(infoObj.build_version||"version unknown"));
   } catch (error) {
     try { await client.disconnect(); } catch {}
-    client=null;
+    client=null;clientNetwork=null;
     throw error;
   }
 }
@@ -187,19 +191,22 @@ function walletBackup() {
   $("backupStatus").textContent="Test wallet JSON backup download requested. Check your device's Downloads before closing this page.";
 }
 async function refreshBalance() {
+  const loadedWallet=wallet, loadedClient=client, loadedNetwork=currentNetwork();
   walletFunded=false;
-  if(!wallet || !client?.isConnected()) {
+  if(!wallet || !client?.isConnected() || clientNetwork!==loadedNetwork) {
     $("balance").textContent="—";
     syncControls();
     return 0n;
   }
   try {
-    const drops=await readValidatedDrops(client,wallet.address);
+    const drops=await readValidatedDrops(loadedClient,loadedWallet.address);
+    if(wallet!==loadedWallet || client!==loadedClient || currentNetwork()!==loadedNetwork)return 0n;
     walletFunded=drops>0n;
     $("balance").textContent=(Number(drops)/1000000).toFixed(6)+(isMainnet()?" XRP":" TEST XRP");
     syncControls();
     return drops;
   } catch (error) {
+    if(wallet!==loadedWallet || client!==loadedClient || currentNetwork()!==loadedNetwork)throw error;
     $("balance").textContent="Ledger lookup failed";
     walletFunded=false;
     syncControls();
@@ -375,7 +382,8 @@ async function prepareFile(){
       trace("prepare.checkpoint.resumed",{confirmed:old.confirmed.length,total:manifest.totalChunks});
       txLog("Resumed saved checkpoint. "+old.confirmed.length+" chunks already verified.");
     }else{
-      if(old && (old.confirmed?.length || old.pending) &&
+      if(old?.pending)throw new Error("Unresolved signed checkpoint must be reconciled before replacing it");
+      if(old && old.confirmed?.length &&
           !confirm("This browser holds a different upload checkpoint. Export it before starting a new file. Replace checkpoint now?"))
         throw new Error("Kept existing checkpoint");
       receipt={format:"XRPMan-MemoVault-Receipt",version:1,manifest,
@@ -466,12 +474,15 @@ async function settlePending(){
   assertConnected();
   const started=performance.now();
   const p=receipt.pending;
+  if(receipt.manifest.network!==currentNetwork())throw new Error("Pending receipt network mismatch");
   trace("tx.reconcile.start",{kind:p.kind,hash:p.hash,entries:p.entries.length});
   if(autoUploadRunning)$("autoStatus").textContent="Verifying ledger confirmation for "+p.kind+"…";
   const {tx}=await readValidated(p.hash,p.kind==="batch"?"Batch":p.kind==="mint"?"NFTokenMint":"AccountSet");
   if(tx.Account!==receipt.wallet)throw new Error("Validated account differs from receipt");
   if(p.kind==="batch" && (!Array.isArray(tx.RawTransactions)||tx.RawTransactions.length!==p.entries.length))
     throw new Error("Batch content differs from the signed receipt");
+  if(p.kind==="batch" && tx.RawTransactions.some((entry,i)=>xrpl.hashes.hashSignedTx(entry.RawTransaction).toUpperCase()!==p.entries[i].hash.toUpperCase()))throw new Error("Validated batch inner hash differs from signed receipt");
+  if(p.kind==="single" && (p.entries.length!==1 || p.entries[0].hash.toUpperCase()!==p.hash.toUpperCase()))throw new Error("Single transaction receipt hash mismatch");
   // Read-only parallel queries, bounded to 3. Do not advance receipt until ALL
   // inner transaction hashes are validated, even if the outer Batch says tesSUCCESS.
   const validated = await mapValidatedParallel(
@@ -546,11 +557,13 @@ async function signAndCommit(tx,kind,indices){
     // Check live reserve plus a conservative additional NFT page reserve before every signature.
     const [account,server]=await Promise.all([client.request({command:"account_info",account:wallet.address,ledger_index:"validated"}),client.request({command:"server_info"})]);
     const data=account.result?.account_data, ledger=server.result?.info?.validated_ledger;
-    if(account.result?.validated!==true || data?.Account!==wallet.address || !Number.isSafeInteger(data.OwnerCount) || data.OwnerCount<0 || !ledger)throw new Error("Validated Mainnet reserve data unavailable");
+    if(account.result?.validated!==true || data?.Account!==wallet.address || !Number.isSafeInteger(data.OwnerCount) || data.OwnerCount<0 || !ledger || !/^\d+$/.test(data.Balance) || !Number.isFinite(ledger.age) || ledger.age>30 || ledger.age<0 || ![0,"0"].includes(server.result?.info?.network_id))throw new Error("Validated Mainnet reserve or network data unavailable");
+    if((data.Flags & 0x00100000)!==0)throw new Error("Account master key is disabled; signing blocked");
     const reserve=BigInt(xrpl.xrpToDrops(String(ledger.reserve_base_xrp)))+BigInt(data.OwnerCount+1)*BigInt(xrpl.xrpToDrops(String(ledger.reserve_inc_xrp)));
     if(BigInt(data.Balance)-reserve<BigInt(prepared.Fee))throw new Error("Insufficient spendable XRP after reserve");
     if(document.visibilityState!=="visible" || !navigator.onLine || pauseUploadRequested || !activeAuthorization || activeAuthorization.archiveId!==receipt.manifest.archiveId || receipt.wallet!==wallet.address || prepared.Account!==wallet.address || receipt.manifest.network!==currentNetwork() || receipt.pending)throw new Error("Mainnet signing authorization changed");
   }
+  assertConnected();
   xrpl.validate(prepared);
   const signed=wallet.sign(prepared);
   if(!/^[A-F0-9]{64}$/i.test(signed.hash))throw new Error("Signing failed to produce transaction hash");
@@ -828,11 +841,28 @@ async function startAutoMint(){
 }
 async function startAutoMintLocked(){
   assertConnected();
+  if(isMainnet() && !navigator.locks?.request)throw new Error("Mainnet requires browser cross-tab locking");
+  if(isMainnet())return navigator.locks.request("xrpman-memo-mainnet:"+wallet?.address,{ifAvailable:true},async lock=>{if(!lock)throw new Error("Another tab is using this wallet");await runApprovedMint()});
+  return runApprovedMint();
+}
+async function runApprovedMint(){
+  assertConnected();
   if(!wallet||!walletFunded||!receipt||!rawBytes)throw new Error("Connect a funded Test Wallet and select a file first");
   if(receipt.wallet!==wallet.address || receipt.manifest.network!==currentNetwork())
     throw new Error("Uploaded file and wallet/network do not match");
   if(receipt.pending)throw new Error("A signed transaction is unresolved. Use Advanced → Resolve first.");
   if(receipt.nftHash)throw new Error("This archive already has a confirmed NFT mint");
+  if(isMainnet()){
+    const latest=JSON.parse(localStorage.getItem(CHECKPOINT_KEY)||"null");
+    if(!latest || JSON.stringify(latest)!==JSON.stringify(receipt))throw new Error("Checkpoint changed in another tab; reload before signing");
+    for(const entry of receipt.confirmed){
+      const {tx}=await readValidated(entry.hash,"AccountSet");
+      const memo=tx.Memos?.find(m=>m?.Memo?.MemoType===textHex(MEMO_TYPE));
+      if(tx.Account!==wallet.address || !memo?.Memo?.MemoData)throw new Error("Saved chunk proof mismatch");
+      const bytes=decodeChunk(memo.Memo.MemoData,receipt.manifest.sha256,entry.index,receipt.manifest.totalChunks);
+      if(toHex(bytes)!==toHex(rawBytes.subarray(entry.index*CHUNK_BYTES,(entry.index+1)*CHUNK_BYTES)))throw new Error("Saved chunk bytes mismatch");
+    }
+  }
   await updateQuote();
   const plan=uploadPlan(receipt.manifest.totalChunks,receipt.confirmed.length);
   if(plan.outerTransactions>1500)throw new Error("Upload exceeds the bounded automatic transaction limit");
@@ -1138,6 +1168,7 @@ on("submit",submitGroups);on("resolve",resolvePendingAction);
 on("mint",mintNFT);on("loadReceipt",readReceiptFile);on("readLedger",readLedger);
 on("export",()=>{if(receipt)exportJson(receipt,"xrpman-receipt-"+receipt.manifest.sha256.slice(0,16)+".json")});
 on("clearCheckpoint",()=>{
+  if(busy || receipt?.pending)throw new Error("Cannot discard an active or unresolved signed checkpoint");
   if(!confirm("Discard this browser's saved upload checkpoint? Export its receipt first. This does NOT delete ledger transactions."))return;
   localStorage.removeItem(CHECKPOINT_KEY);receipt=null;rawBytes=null;droppedMediaFile=null;$("sourceFile").value="";showSelectedMediaPreview(null);
   $("fileName").textContent="—";$("doneCount").textContent="0";$("progress").value=0;
@@ -1147,11 +1178,14 @@ on("clearCheckpoint",()=>{
 });
 $("consent").addEventListener("change",syncControls);
 $("network").addEventListener("change",async()=>{
+  if(busy){$("network").value=clientNetwork||"testnet";return;}
+  setBusy(true);
+  try{
   wallet=null;walletFunded=false;rawBytes=null;receipt=null;readerReceipt=null;
   $("walletAddr").textContent="Not loaded";$("balance").textContent="—";
   $("walletState").textContent="Network changed. Press Connect Test Wallet to generate and fund a new test account.";
   $("backupStatus").textContent="The new wallet will request a JSON backup download. Save it for recovery.";
-  if(client){try{await client.disconnect()}catch{}client=null}
+  if(client){try{await client.disconnect()}catch{}client=null;clientNetwork=null}
   if(readPeer){try{await readPeer.disconnect()}catch{}readPeer=null;readPeerNetwork=null}
   readPeerCooldownUntil=0;
   $("netStatus").textContent="Not connected. Wallet erased from app state on network change.";
@@ -1162,7 +1196,7 @@ $("network").addEventListener("change",async()=>{
   refreshGallery({scanWallet:false}).catch(()=>{});
   prepareUI("Network changed. Choose the file again after connecting your wallet.");
   trace("network.changed",{network:currentNetwork()});
-  syncControls();
+  }finally{setBusy(false)}
 });
 window.addEventListener("pagehide",()=>{wallet=null});
 window.addEventListener("beforeunload",event=>{
