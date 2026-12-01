@@ -7,7 +7,7 @@ permissions:
 jobs:
   browser-canary:
     if: github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'feat/mainnet-wallet-json-release-gate'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
