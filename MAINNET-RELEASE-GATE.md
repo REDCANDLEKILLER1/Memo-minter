@@ -10,3 +10,6 @@ Reference: https://xrpl.org/docs/concepts/transactions/transaction-cost (two bas
 
 ## Follow-up review (Nov 30)
 Hardened response hash binding, outer/inner hash reconciliation, network identity, fresh reserve data, cross-tab lock, checkpoint replacement, resume verification and stale asynchronous balance results. Mainnet is now visible as a disabled choice. CI must be checked on the new head. Independent audit and actual disposable-key ledger upload/readback are still outstanding; no Mainnet signing permitted. No wallet secrets used. Official references: https://xrpl.org/docs/references/protocol/transactions/types/batch and https://xrpl.org/docs/references/http-websocket-apis/public-api-methods/server-info-methods/server_info .
+
+## Browser canary
+Added a PR-scoped disposable Testnet integration job exercising the actual UI: generated wallet, 2-chunk image Batch, bounded approval, NFT mint, gallery reconstruction and validated NFT ownership. No wallet seed is logged or uploaded as an artifact. Failure is a release blocker; test result must be checked, not assumed. This job does not enable Mainnet.
